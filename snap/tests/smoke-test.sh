@@ -280,8 +280,15 @@ PY
 }
 
 t_apparmor() {
-  # Informational: denials other than the Go runtime's harmless hugepages probe.
-  if journalctl -k --since "-30 min" 2>/dev/null | grep 'apparmor="DENIED"' | grep "snap.$name" | grep -v hugepages; then
+  # Known and harmless:
+  # - /sys/kernel/mm/hugepages: the Go runtime's probe at startup
+  # - /proc/<pid>/net/netstat: Owncast's network metrics (gopsutil); reading
+  #   it needs network-observe (manual connect), and Owncast runs fine without
+  local denials
+  denials="$(journalctl -k --since "-30 min" 2>/dev/null | grep 'apparmor="DENIED"' | grep "snap.$name" \
+    | grep -v -e 'name="/sys/kernel/mm/hugepages/' -e 'name="/proc/[0-9]*/net/netstat"')"
+  if [[ -n "$denials" ]]; then
+    echo "$denials"
     return 1
   fi
   return 0
