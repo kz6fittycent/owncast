@@ -1,0 +1,74 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: Poppins; font-weight: 600; src: url(poppins-600.woff2) format("woff2"); }
+  @font-face { font-family: Inter; font-weight: 400; src: url(Inter-Regular.woff2) format("woff2"); }
+  @font-face { font-family: Inter; font-weight: 500; src: url(Inter-Medium.woff2) format("woff2"); }
+
+  html, body { margin: 0; width: 2160px; height: 720px; overflow: hidden; }
+  body {
+    position: relative;
+    background:
+      radial-gradient(900px 600px at 78% 40%, rgba(124, 58, 237, .55), transparent 70%),
+      radial-gradient(700px 500px at 98% 100%, rgba(37, 99, 235, .45), transparent 70%),
+      radial-gradient(600px 500px at 8% 0%, rgba(168, 85, 247, .25), transparent 70%),
+      linear-gradient(135deg, #0b0718 0%, #160d33 55%, #1b1145 100%);
+    font-family: Inter, sans-serif;
+    color: #f5f3ff;
+  }
+
+  .copy { position: absolute; left: 150px; top: 0; bottom: 0; width: 900px;
+          display: flex; flex-direction: column; justify-content: center; }
+  .brand { display: flex; align-items: center; gap: 36px; }
+  .brand img { width: 168px; height: 168px; filter: drop-shadow(0 10px 30px rgba(0,0,0,.45)); }
+  h1 { font: 600 128px/1 Poppins, sans-serif; margin: 0; letter-spacing: -2px; }
+  .tagline { font: 500 42px/1.3 Inter, sans-serif; margin: 44px 0 0; color: #ede9fe; }
+  .points { margin: 34px 0 0; display: flex; gap: 16px; flex-wrap: wrap; }
+  .points span {
+    font: 500 26px/1 Inter, sans-serif; color: #ddd6fe;
+    padding: 14px 24px; border-radius: 999px;
+    background: rgba(139, 92, 246, .16); border: 1px solid rgba(167, 139, 250, .35);
+  }
+
+  /* Desktop screenshot in a minimal browser frame, phone overlapping it. */
+  .desktop {
+    position: absolute; left: 1250px; top: 96px; width: 840px;
+    border-radius: 18px; overflow: hidden; background: #111827;
+    box-shadow: 0 40px 90px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.08);
+    transform: perspective(2200px) rotateY(-9deg) rotateX(2deg);
+    transform-origin: left center;
+  }
+  .desktop .bar { height: 36px; display: flex; align-items: center; gap: 10px; padding-left: 18px;
+                  background: #1f2937; }
+  .desktop .bar i { width: 12px; height: 12px; border-radius: 50%; background: #4b5563; display: block; }
+  .desktop img { display: block; width: 100%; }
+
+  .phone {
+    position: absolute; left: 1175px; top: 236px; width: 200px; height: 410px;
+    border-radius: 30px; padding: 9px; background: #0b0b12;
+    box-shadow: 0 40px 80px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.12);
+  }
+  .phone img { width: 100%; height: 100%; object-fit: cover; object-position: top; border-radius: 22px; display: block; }
+</style>
+</head>
+<body>
+  <div class="copy">
+    <div class="brand">
+      <img src="owncast.png" alt="">
+      <h1>Owncast</h1>
+    </div>
+    <p class="tagline">Your own live video and chat server.<br>Stream from OBS, straight to your viewers.</p>
+    <div class="points">
+      <span>Self-hosted</span><span>Open source</span><span>Built-in chat</span><span>GPU encoding</span>
+    </div>
+  </div>
+
+  <div class="desktop">
+    <div class="bar"><i></i><i></i><i></i></div>
+    <img src="viewer.png" alt="">
+  </div>
+  <div class="phone"><img src="mobile.png" alt=""></div>
+</body>
+</html>
