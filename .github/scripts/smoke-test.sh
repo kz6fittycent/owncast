@@ -19,6 +19,26 @@ wait_http() {  # url, seconds
 snap remove --purge owncast >/dev/null 2>&1 || true
 snap install --dangerous "$snap_file"
 
+echo "== GPU provider"
+# default-provider should pull in mesa-2404 and auto-connect it; ffmpeg's
+# VA-API/VDPAU libraries come from there, so without it nothing transcodes.
+snap connections owncast | grep -q 'mesa-2404:gpu-2404' \
+  || fail "gpu-2404 isn't connected to mesa-2404"
+# shellcheck disable=SC2016  # $SNAP expands inside the snap's shell
+# Through a pipe: AppArmor won't let the confined ffmpeg write to a file it
+# inherits from outside the snap's allowed paths.
+if ! snap run --shell owncast.owncast -c '"$SNAP/bin/gpu-2404-wrapper" ffmpeg -hide_banner -encoders' 2>&1 | cat > encoders.txt \
+   || ! grep -q '^Encoders:' encoders.txt; then
+  cat encoders.txt
+  fail "ffmpeg doesn't start inside the snap"
+fi
+encoders="libx264 h264_vaapi"
+[[ "$(dpkg --print-architecture)" == amd64 ]] && encoders+=" h264_nvenc h264_qsv"
+for enc in $encoders; do
+  grep -q " $enc " encoders.txt || fail "ffmpeg in the snap has no $enc encoder"
+done
+rm -f encoders.txt
+
 echo "== web UI"
 wait_http http://localhost:8080/ 60 || fail "web UI never answered on :8080"
 code="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/admin/status)"

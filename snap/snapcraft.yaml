@@ -25,6 +25,11 @@ description: |
   A value set this way is reapplied at every start; use "snap unset" to
   manage it from the admin page instead.
 
+  Hardware encoding (NVIDIA NVENC, Intel/AMD VA-API, Intel QuickSync) can be
+  picked on the admin page's video settings. GPU libraries come from the
+  mesa-2404 snap, installed automatically. On a Raspberry Pi, run
+  "sudo snap connect owncast:camera" to use the V4L2 M2M encoder.
+
   To learn more, visit: https://owncast.online
 
 license: MIT
@@ -47,6 +52,20 @@ platforms:
     build-on: [arm64]
     build-for: [arm64]
 
+plugs:
+  # GPU userspace (Mesa VA-API drivers for Intel/AMD, and the host NVIDIA
+  # libraries for NVENC) from the mesa-2404 snap, installed automatically.
+  gpu-2404:
+    interface: content
+    target: $SNAP/gpu-2404
+    default-provider: mesa-2404
+
+layout:
+  /usr/share/libdrm:
+    bind: $SNAP/gpu-2404/libdrm
+  /usr/share/drirc.d:
+    symlink: $SNAP/gpu-2404/drirc.d
+
 apps:
   owncast:
     command: bin/owncast-daemon
@@ -60,8 +79,13 @@ apps:
     plugs:
       - network
       - network-bind
-      # Lets ffmpeg use VA-API / NVENC hardware encoders when enabled in the admin page.
+      # Hardware encoders picked on the admin page's video settings:
+      # opengl = /dev/dri (VA-API, QuickSync) and /dev/nvidia* (NVENC), auto-connected.
       - opengl
+      - gpu-2404
+      # camera = /dev/video*, for V4L2 M2M (Raspberry Pi). Connect by hand:
+      #   sudo snap connect owncast:camera
+      - camera
 
 parts:
   owncast:
@@ -97,6 +121,9 @@ parts:
     plugin: nil
     stage-packages:
       - ffmpeg
+      - on amd64:
+        # Intel QuickSync runtime (oneVPL GPU, Tiger Lake and newer).
+        - libmfx-gen1.2
     prime:
       - -usr/share/doc
       - -usr/share/man
@@ -109,3 +136,15 @@ parts:
       owncast-daemon: bin/owncast-daemon
     prime:
       - bin/owncast-daemon
+
+  # Drops staged libraries that mesa-2404 provides, so the provider's GPU
+  # stack is used (see https://github.com/canonical/gpu-snap).
+  gpu-2404:
+    after: [owncast, ffmpeg, wrapper]
+    source: https://github.com/canonical/gpu-snap.git
+    plugin: dump
+    override-prime: |
+      craftctl default
+      ${CRAFT_PART_SRC}/bin/gpu-2404-cleanup mesa-2404
+    prime:
+      - bin/gpu-2404-wrapper

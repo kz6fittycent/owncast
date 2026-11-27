@@ -12,4 +12,12 @@ rtmp="$(snapctl get rtmp-port)"
 [ -n "$ip" ] && set -- "$@" -webserverip "$ip"
 [ -n "$rtmp" ] && set -- "$@" -rtmpport "$rtmp"
 
+# GPU userspace for hardware encoding (VA-API, NVENC, QuickSync) comes from
+# the gpu-2404 provider (mesa-2404). Without it Owncast still runs, but
+# ffmpeg can't load, so streams won't transcode until it is connected.
+if snapctl is-connected gpu-2404; then
+  exec "$SNAP/bin/gpu-2404-wrapper" "$SNAP/bin/owncast" "$@"
+fi
+echo "WARNING: the gpu-2404 interface isn't connected; ffmpeg needs it. Fix with:" >&2
+echo "  sudo snap install mesa-2404 && sudo snap connect owncast:gpu-2404 mesa-2404" >&2
 exec "$SNAP/bin/owncast" "$@"

@@ -49,7 +49,26 @@ sudo snap stop owncast
 Everything Owncast stores (database, logs, backups, uploaded files, HLS segments) is in
 `/var/snap/owncast/common/data`.
 
-Hardware video encoding (VA-API, NVENC) can be picked on the admin page's video settings.
+## Hardware encoding (GPU)
+
+Pick the encoder on the admin page: **Video → Codec**. Owncast lists every encoder ffmpeg offers:
+
+| Encoder | Hardware | What the snap needs |
+| --- | --- | --- |
+| x264 | CPU (default) | nothing |
+| NVENC | NVIDIA | the NVIDIA driver on the host |
+| VA-API | Intel / AMD | nothing extra |
+| QuickSync | Intel (Tiger Lake and newer) | nothing extra |
+| V4L2 M2M | Raspberry Pi | `sudo snap connect owncast:camera` |
+
+The GPU libraries come from the `mesa-2404` snap, which is installed and connected
+automatically. If it ever isn't:
+
+```
+sudo snap install mesa-2404
+sudo snap connect owncast:gpu-2404 mesa-2404
+sudo snap restart owncast
+```
 
 ## Docs
 
