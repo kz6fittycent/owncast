@@ -135,7 +135,9 @@ t_gpu_provider() {
   # Through a pipe: AppArmor won't let the confined ffmpeg write to a file it
   # inherits from outside the snap's allowed paths.
   # shellcheck disable=SC2016  # $SNAP expands inside the snap's shell
-  snap run --shell $name.$name -c '"$SNAP/bin/gpu-2404-wrapper" ffmpeg -hide_banner -encoders' 2>&1 \
+  # From /: a confined shell started as root in a directory root can't enter
+  # (the CI runner's workspace) triggers dac_override/dac_read_search denials.
+  (cd / && snap run --shell $name.$name -c '"$SNAP/bin/gpu-2404-wrapper" ffmpeg -hide_banner -encoders') 2>&1 \
     | cat >"$work/encoders.txt"
   grep -q '^Encoders:' "$work/encoders.txt" || { cat "$work/encoders.txt"; return 1; }
   local encoders="libx264 h264_vaapi"
