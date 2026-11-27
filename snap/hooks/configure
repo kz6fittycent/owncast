@@ -1,0 +1,28 @@
+#!/bin/sh
+set -e
+
+valid_port() {
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+for key in webserver-port rtmp-port; do
+  value="$(snapctl get "$key")"
+  if [ -n "$value" ] && ! valid_port "$value"; then
+    echo "$key must be a port number between 1 and 65535 (got '$value')" >&2
+    exit 1
+  fi
+done
+
+ip="$(snapctl get webserver-ip)"
+case "$ip" in
+  *[!0-9a-fA-F.:]*)
+    echo "webserver-ip must be an IP address (got '$ip')" >&2
+    exit 1 ;;
+esac
+
+if snapctl services owncast.owncast | grep -q ' active'; then
+  snapctl restart owncast.owncast
+fi

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Owncast keeps everything in ./data relative to its working directory,
+# so run it from the writable, unversioned $SNAP_COMMON.
+set -e
+cd "$SNAP_COMMON"
+
+set --
+port="$(snapctl get webserver-port)"
+ip="$(snapctl get webserver-ip)"
+rtmp="$(snapctl get rtmp-port)"
+[ -n "$port" ] && set -- "$@" -webserverport "$port"
+[ -n "$ip" ] && set -- "$@" -webserverip "$ip"
+[ -n "$rtmp" ] && set -- "$@" -rtmpport "$rtmp"
+
+exec "$SNAP/bin/owncast" "$@"

@@ -1,19 +1,57 @@
-
-[![owncast](https://snapcraft.io/owncast/badge.svg)](https://snapcraft.io/owncast) [![🧪 Snap Builds](https://github.com/kz6fittycent/owncast/actions/workflows/test-snap-can-build.yml/badge.svg)](https://github.com/kz6fittycent/owncast/actions/workflows/test-snap-can-build.yml)
+[![owncast](https://snapcraft.io/owncast/badge.svg)](https://snapcraft.io/owncast) [![📦 Publish Snap](https://github.com/kz6fittycent/owncast/actions/workflows/publish-snap.yml/badge.svg)](https://github.com/kz6fittycent/owncast/actions/workflows/publish-snap.yml)
 
 # Owncast Snap
 
-## Installation
+Snap packaging for [Owncast](https://owncast.online), a self-hosted live video and web chat server.
+The snap builds Owncast from source at the newest upstream release and ships ffmpeg with it.
+
+## Install
+
 ```
 sudo snap install owncast
 ```
 
+Owncast runs as a background service and starts on its own.
+
 ## First run
-- To run, type `owncast` in your terminal
-- The snap already has all the dependencies needed to run - no need to install anything else
-- Begin a quick test of the default setup
-- User may confirm it's running at http://localhost:8080/admin (or whatever IP address the server has)
 
+1. Open http://localhost:8080/admin (or your server's address).
+2. Log in as `admin` with the password `abc123`. **Change it right away** on the admin page.
+3. In OBS (or similar), stream to `rtmp://<server>:1935/live` with the stream key from the admin page.
+4. Viewers watch at http://localhost:8080.
 
-## Read the docs
-- Please visit Owncast's [webpage](https://github.com/owncast/owncast#configuration) for more info
+## Settings
+
+Ports and the listen address can be set from the admin page, or from the command line
+(handy if port 8080 is already taken and you can't reach the admin page):
+
+```
+sudo snap set owncast webserver-port=8081
+sudo snap set owncast webserver-ip=0.0.0.0
+sudo snap set owncast rtmp-port=1935
+```
+
+Setting one restarts the service. A value set this way is reapplied every time the service starts,
+so it wins over the admin page. To hand it back to the admin page:
+
+```
+sudo snap unset owncast webserver-port
+```
+
+## Service and data
+
+```
+sudo snap logs owncast -n 50     # recent log output
+sudo snap restart owncast
+sudo snap stop owncast
+```
+
+Everything Owncast stores (database, logs, backups, uploaded files, HLS segments) is in
+`/var/snap/owncast/common/data`.
+
+Hardware video encoding (VA-API, NVENC) can be picked on the admin page's video settings.
+
+## Docs
+
+- [Owncast documentation](https://owncast.online/docs/)
+- [Snap issues](https://github.com/kz6fittycent/owncast/issues)

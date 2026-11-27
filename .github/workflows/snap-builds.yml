@@ -1,0 +1,255 @@
+name: 🧪 Snap Builds
+
+# One run per push (and once a week, to pick up new Owncast releases): build
+# amd64 + arm64, smoke-test each build headless, and when the version is new,
+# upload those same .snaps to candidate and open a call-for-testing issue.
+# Release with a "/promote <revisions> stable done" comment
+# (promote-to-stable.yml). Nothing is built twice.
+#
+# The snap version is the newest Owncast release tag (see snapcraft.yaml), so
+# a packaging-only change keeps the version and is built and tested but not
+# uploaded. To release one anyway: Run workflow with "force".
+# security-rebuild.yml calls this with force too.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: "0 6 * * 1"  # weekly (Mondays), 06:00 UTC: new upstream release?
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Upload to candidate even if this version is already in the store"
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      force:
+        type: boolean
+        default: false
+      title:
+        description: "Issue title prefix"
+        type: string
+        default: "Call for testing"
+      notes:
+        description: "Markdown added to the call-for-testing issue"
+        type: string
+        default: ""
+      label:
+        description: "Extra issue label"
+        type: string
+        default: ""
+    secrets:
+      SNAPCRAFT_STORE_CREDENTIALS:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: snap-builds-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SNAP_NAME: owncast
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    outputs:
+      # Same version on both arches; either job can set it.
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Build Snap
+        uses: snapcore/action-build@v1
+        id: build
+        with:
+          snapcraft-args: pack --platform ${{ matrix.arch }}
+
+      - name: Snap version
+        id: version
+        run: |
+          version="$(unsquashfs -cat "${{ steps.build.outputs.snap }}" meta/snap.yaml | sed -n 's/^version: *//p' | tr -d "'\"")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Built $SNAP_NAME $version for ${{ matrix.arch }}"
+
+      # The .snap for installing by hand (`sudo snap install --dangerous <file>`).
+      # Download it from the run's Summary page; it's zipped, so unzip first.
+      - name: Upload Snap
+        uses: actions/upload-artifact@v4
+        with:
+          name: snap-${{ matrix.arch }}
+          path: ${{ steps.build.outputs.snap }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Smoke test
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg >/dev/null
+          sudo .github/scripts/smoke-test.sh "${{ steps.build.outputs.snap }}"
+
+      - name: Snapcraft Review
+        uses: diddlesnaps/snapcraft-review-action@v1
+        with:
+          snap: ${{ steps.build.outputs.snap }}
+          isClassic: 'false'
+
+  # Only a new version is released: Owncast's newest release tag, newer than
+  # every version in the store. Unless forced (packaging change, security
+  # rebuild).
+  gate:
+    needs: [build]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - name: Is this version already in the store?
+        id: check
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          # Every version on any channel, e.g. "latest/candidate: 0.3.0 2026-11-27 (20) 217MB -".
+          # A failed lookup fails the job: better no release than a duplicate.
+          info="$(snap info "$SNAP_NAME")"
+          published="$(awk '$1 ~ /^[a-z0-9.-]+\/[a-z]+:$/ && $2 != "--" && $2 != "^" {print $2}' <<< "$info" | sort -u)"
+          echo "Store versions:"; echo "${published:-(none)}"
+          newest="$(sort -V <<< "$published" | tail -n1)"
+          # Only from the tip of main: a late run for an older push skips.
+          tip="$(git ls-remote "https://github.com/${{ github.repository }}" refs/heads/main | cut -f1)"
+          if [[ "$tip" != "${{ github.sha }}" ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::This commit is no longer the tip of main (${tip:0:7}); not uploading."
+          elif [[ "$FORCE" == "true" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Forced: publishing ${VERSION} to candidate."
+          elif [[ -n "$newest" && "$(printf '%s\n%s\n' "$newest" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ]] \
+               || [[ "$VERSION" == "$newest" ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Version ${VERSION} is not newer than the store's ${newest}; not uploading. Run workflow with force to release a packaging change."
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Version ${VERSION} is new; publishing to candidate."
+          fi
+
+  publish-candidate:
+    needs: [build, gate]
+    if: needs.gate.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      revisions: ${{ steps.upload.outputs.revisions }}
+    steps:
+      - name: Download the tested snaps
+        uses: actions/download-artifact@v4
+        with:
+          pattern: snap-*
+          merge-multiple: true
+
+      - name: Install Snapcraft
+        run: sudo snap install snapcraft --classic
+
+      - name: Upload to the candidate channel
+        id: upload
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          # Not "latest/candidate": a `snapcraft export-login` macaroon's
+          # channel grant is the bare risk levels, so the store rejects the
+          # track-prefixed form with invalid-channel-permission.
+          revisions=()
+          for snap in "${SNAP_NAME}"_*.snap; do
+            output=""
+            for attempt in 1 2 3; do
+              output="$(snapcraft upload "$snap" --release=candidate)" && break
+              [[ "$attempt" == 3 ]] && { echo "::error::snapcraft upload $snap failed 3 times"; exit 1; }
+              sleep 60
+            done
+            echo "$output"
+            revision="$(grep -Po 'Revision \K[0-9]+' <<< "$output")"
+            [[ -n "$revision" ]] || { echo "Could not parse a revision for $snap"; exit 1; }
+            revisions+=("$revision")
+          done
+          echo "revisions=$(IFS=,; echo "${revisions[*]}")" >> "$GITHUB_OUTPUT"
+
+  open-issue:
+    needs: [build, publish-candidate]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Create the call for testing issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          REVISIONS: ${{ needs.publish-candidate.outputs.revisions }}
+          TITLE: ${{ inputs.title || 'Call for testing' }}
+          NOTES: ${{ inputs.notes }}
+          LABEL: ${{ inputs.label }}
+        run: |
+          gh label create "call-for-testing" --repo "$GITHUB_REPOSITORY" --color "FBCA04" \
+            --description "Automated candidate build ready for testing" 2>/dev/null || true
+          labels=(--label call-for-testing)
+          if [[ -n "$LABEL" ]]; then
+            gh label create "$LABEL" --repo "$GITHUB_REPOSITORY" --color "B60205" 2>/dev/null || true
+            labels+=(--label "$LABEL")
+          fi
+
+          # The "/promote <revision>[,<revision>...] stable [done]" syntax is
+          # what promote-to-stable.yml parses - keep the two in sync. "stable",
+          # not "latest/stable": see the upload step.
+          body=$(cat <<EOF
+          A new candidate build of Owncast is ready for testing.
+
+          **Version:** ${VERSION}
+          **Revisions:** ${REVISIONS} (amd64, arm64)
+          **Channel:** \`latest/candidate\`
+
+          ${NOTES}
+
+          Both builds passed the headless smoke test (web UI, admin login, RTMP stream to HLS, \`snap set\` ports) before upload.
+
+          ## How to test
+
+          \`\`\`
+          sudo snap install ${SNAP_NAME} --channel latest/candidate
+          # or, if already installed:
+          sudo snap refresh ${SNAP_NAME} --channel latest/candidate
+          \`\`\`
+
+          Open http://localhost:8080/admin (admin / abc123 on a fresh install) and stream to it.
+
+          ## How to release it
+
+          Comment:
+
+          \`\`\`
+          /promote ${REVISIONS} stable done
+          \`\`\`
+
+          Drop \`done\` to release and keep this issue open.
+
+          ---
+          _Opened automatically by \`snap-builds.yml\`._
+          EOF
+          )
+
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "${TITLE}: v${VERSION} (revisions ${REVISIONS})" \
+            "${labels[@]}" --body "$body"
