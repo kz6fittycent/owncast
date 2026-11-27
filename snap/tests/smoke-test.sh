@@ -132,18 +132,17 @@ t_gpu_provider() {
   # default-provider pulls in mesa-2404 and auto-connects it; ffmpeg's
   # VA-API/VDPAU libraries come from there.
   grep -q 'mesa-2404:gpu-2404' <<<"$(snap connections $name)" || { snap connections $name; return 1; }
-  # Through a pipe: AppArmor won't let the confined ffmpeg write to a file it
-  # inherits from outside the snap's allowed paths.
-  # shellcheck disable=SC2016  # $SNAP expands inside the snap's shell
-  # From /: a confined shell started as root in a directory root can't enter
-  # (the CI runner's workspace) triggers dac_override/dac_read_search denials.
-  (cd / && snap run --shell $name.$name -c '"$SNAP/bin/gpu-2404-wrapper" ffmpeg -hide_banner -encoders') 2>&1 \
-    | cat >"$work/encoders.txt"
-  grep -q '^Encoders:' "$work/encoders.txt" || { cat "$work/encoders.txt"; return 1; }
+  # Owncast's own encoder list (it runs `ffmpeg -encoders` inside the
+  # service), so this shows what users get in the admin page's codec menu.
+  # No `snap run --shell` here: a confined root shell started by the test
+  # tripped dac_override/dac_read_search denials on CI runners.
+  admin GET serverconfig >"$work/serverconfig.json" || return 1
+  python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["supportedCodecs"]))' \
+    "$work/serverconfig.json" >"$work/encoders.txt" || { cat "$work/serverconfig.json"; return 1; }
   local encoders="libx264 h264_vaapi"
   [[ "$(dpkg --print-architecture)" == amd64 ]] && encoders+=" h264_nvenc h264_qsv"
   for enc in $encoders; do
-    grep -q " $enc " "$work/encoders.txt" || { echo "no $enc encoder"; return 1; }
+    grep -qx "$enc" "$work/encoders.txt" || { echo "no $enc encoder; Owncast lists:"; cat "$work/encoders.txt"; return 1; }
   done
 }
 
