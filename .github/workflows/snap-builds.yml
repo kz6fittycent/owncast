@@ -1,10 +1,16 @@
 name: 🧪 Snap Builds
 
-# One run per push (and once a week, to pick up new Owncast releases): build
-# amd64 + arm64, smoke-test each build headless, and when the version is new,
-# upload those same .snaps to candidate and open a call-for-testing issue.
-# Release with a "/promote <revisions> stable done" comment
-# (promote-to-stable.yml). Nothing is built twice.
+# One run per push (and once a week, to pick up new Owncast releases):
+#
+# 1. build amd64 + arm64 and smoke-test each .snap (snap/tests/smoke-test.sh)
+# 2. when the version is new: upload those same .snaps to candidate
+# 3. install the candidate from the store on fresh runners and test it as a
+#    user gets it: the smoke tests, an upgrade from stable that must keep
+#    settings, and Owncast's own API test suite at the same release tag
+# 4. all green: release to stable. Anything failed: the candidate stays
+#    where it is and an issue lists every failed check with its log.
+#    "/promote <revisions> stable done" on that issue releases it anyway
+#    (promote-to-stable.yml).
 #
 # The snap version is the newest Owncast release tag (see snapcraft.yaml), so
 # a packaging-only change keeps the version and is built and tested but not
@@ -21,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "Upload to candidate even if this version is already in the store"
+        description: "Upload, test and release even if this version is already in the store"
         type: boolean
         default: false
   workflow_call:
@@ -30,11 +36,11 @@ on:
         type: boolean
         default: false
       title:
-        description: "Issue title prefix"
+        description: "Title prefix of the issue opened when the candidate fails"
         type: string
-        default: "Call for testing"
+        default: "Candidate failed"
       notes:
-        description: "Markdown added to the call-for-testing issue"
+        description: "Markdown for the issue and the run summary"
         type: string
         default: ""
       label:
@@ -102,7 +108,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg >/dev/null
-          sudo .github/scripts/smoke-test.sh "${{ steps.build.outputs.snap }}"
+          sudo snap/tests/smoke-test.sh "${{ steps.build.outputs.snap }}" smoke-report.md
+          cat smoke-report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Snapcraft Review
         uses: diddlesnaps/snapcraft-review-action@v1
@@ -126,7 +133,7 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           FORCE: ${{ inputs.force }}
         run: |
-          # Every version on any channel, e.g. "latest/candidate: 0.3.0 2026-11-27 (20) 217MB -".
+          # Every version on any channel, e.g. "latest/candidate: 0.3.0 2026-11-27 (20) 136MB -".
           # A failed lookup fails the job: better no release than a duplicate.
           info="$(snap info "$SNAP_NAME")"
           published="$(awk '$1 ~ /^[a-z0-9.-]+\/[a-z]+:$/ && $2 != "--" && $2 != "^" {print $2}' <<< "$info" | sort -u)"
@@ -155,6 +162,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       revisions: ${{ steps.upload.outputs.revisions }}
+      amd64: ${{ steps.upload.outputs.amd64 }}
+      arm64: ${{ steps.upload.outputs.arm64 }}
     steps:
       - name: Download the tested snaps
         uses: actions/download-artifact@v4
@@ -175,6 +184,7 @@ jobs:
           # track-prefixed form with invalid-channel-permission.
           revisions=()
           for snap in "${SNAP_NAME}"_*.snap; do
+            arch="${snap%.snap}"; arch="${arch##*_}"
             output=""
             for attempt in 1 2 3; do
               output="$(snapcraft upload "$snap" --release=candidate)" && break
@@ -185,71 +195,158 @@ jobs:
             revision="$(grep -Po 'Revision \K[0-9]+' <<< "$output")"
             [[ -n "$revision" ]] || { echo "Could not parse a revision for $snap"; exit 1; }
             revisions+=("$revision")
+            echo "$arch=$revision" >> "$GITHUB_OUTPUT"
           done
           echo "revisions=$(IFS=,; echo "${revisions[*]}")" >> "$GITHUB_OUTPUT"
 
-  open-issue:
-    needs: [build, publish-candidate]
+  verify-candidate:
+    name: Test the candidate (${{ matrix.arch }})
+    needs: [publish-candidate]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg >/dev/null
+          node --version && npm --version
+
+      - name: The store serves the uploaded revision
+        env:
+          EXPECTED: ${{ needs.publish-candidate.outputs[matrix.arch] }}
+        run: |
+          # The store's channel map can lag the upload by a little.
+          for _ in $(seq 20); do
+            rev="$(snap info "$SNAP_NAME" | sed -n 's#^ *latest/candidate: *[^ ]* *[^ ]* *(\([0-9]*\)).*#\1#p')"
+            [[ "$rev" == "$EXPECTED" ]] && exit 0
+            sleep 15
+          done
+          echo "::error::latest/candidate serves revision ${rev:-none}, expected $EXPECTED"
+          exit 1
+
+      - name: Test the candidate
+        run: |
+          # Run twice before calling it a failure: one retry absorbs a flaky
+          # network or runner, and the report says so.
+          export UPSTREAM_TESTS=1 UPGRADE_FROM=stable
+          if sudo -E snap/tests/smoke-test.sh channel:candidate report.md; then
+            exit 0
+          fi
+          mv report.md first-attempt.md
+          if sudo -E snap/tests/smoke-test.sh channel:candidate report.md; then
+            { echo; echo "_Passed on the second attempt. First attempt:_"; echo; sed 's/^###/####/' first-attempt.md; } >> report.md
+            exit 0
+          fi
+          exit 1
+
+      - name: Keep the report
+        if: always()
+        run: |
+          [[ -f report.md ]] || echo "### ${{ matrix.arch }}: the tests didn't run (see the job log)" > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          cp report.md "report-${{ matrix.arch }}.md"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-${{ matrix.arch }}
+          path: report-${{ matrix.arch }}.md
+
+  release:
+    needs: [build, publish-candidate, verify-candidate]
+    if: always() && needs.publish-candidate.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       issues: write
     steps:
-      - name: Create the call for testing issue
+      - name: Download the reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: report-*
+          merge-multiple: true
+
+      - name: Release to stable
+        if: needs.verify-candidate.result == 'success'
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+          REVISIONS: ${{ needs.publish-candidate.outputs.revisions }}
+          VERSION: ${{ needs.build.outputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          sudo snap install snapcraft --classic
+          IFS=',' read -ra revs <<< "$REVISIONS"
+          for rev in "${revs[@]}"; do
+            for attempt in 1 2 3; do
+              snapcraft release "$SNAP_NAME" "$rev" stable && break
+              [[ "$attempt" == 3 ]] && { echo "::error::snapcraft release $rev failed 3 times"; exit 1; }
+              sleep 60
+            done
+          done
+          {
+            echo "## Released ${VERSION} (revisions ${REVISIONS}) to stable"
+            echo
+            echo "$NOTES"
+            echo
+            cat report-*.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open an issue with what failed
+        if: needs.verify-candidate.result != 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.build.outputs.version }}
           REVISIONS: ${{ needs.publish-candidate.outputs.revisions }}
-          TITLE: ${{ inputs.title || 'Call for testing' }}
+          TITLE: ${{ inputs.title || 'Candidate failed' }}
           NOTES: ${{ inputs.notes }}
           LABEL: ${{ inputs.label }}
         run: |
-          gh label create "call-for-testing" --repo "$GITHUB_REPOSITORY" --color "FBCA04" \
-            --description "Automated candidate build ready for testing" 2>/dev/null || true
-          labels=(--label call-for-testing)
+          gh label create "candidate-failed" --repo "$GITHUB_REPOSITORY" --color "D93F0B" \
+            --description "A candidate build failed its automated tests" 2>/dev/null || true
+          labels=(--label candidate-failed)
           if [[ -n "$LABEL" ]]; then
             gh label create "$LABEL" --repo "$GITHUB_REPOSITORY" --color "B60205" 2>/dev/null || true
             labels+=(--label "$LABEL")
           fi
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          reports="$(cat report-*.md 2>/dev/null || echo "_No test reports: see the [workflow run](${run_url})._")"
 
           # The "/promote <revision>[,<revision>...] stable [done]" syntax is
-          # what promote-to-stable.yml parses - keep the two in sync. "stable",
-          # not "latest/stable": see the upload step.
+          # what promote-to-stable.yml parses - keep the two in sync.
           body=$(cat <<EOF
-          A new candidate build of Owncast is ready for testing.
-
-          **Version:** ${VERSION}
-          **Revisions:** ${REVISIONS} (amd64, arm64)
-          **Channel:** \`latest/candidate\`
+          Owncast ${VERSION} (revisions ${REVISIONS}) is on \`latest/candidate\` but failed its automated tests, so it was **not** released to stable.
 
           ${NOTES}
 
-          Both builds passed the headless smoke test (web UI, admin login, RTMP stream to HLS, \`snap set\` ports) before upload.
+          ${reports}
 
-          ## How to test
+          ---
 
-          \`\`\`
-          sudo snap install ${SNAP_NAME} --channel latest/candidate
-          # or, if already installed:
-          sudo snap refresh ${SNAP_NAME} --channel latest/candidate
-          \`\`\`
+          [Workflow run](${run_url})
 
-          Open http://localhost:8080/admin (admin / abc123 on a fresh install) and stream to it.
+          To try it: \`sudo snap refresh ${SNAP_NAME} --channel latest/candidate\`
 
-          ## How to release it
-
-          Comment:
+          If the failure turns out to be harmless (a flaky test, an outage), release it anyway by commenting:
 
           \`\`\`
           /promote ${REVISIONS} stable done
           \`\`\`
 
-          Drop \`done\` to release and keep this issue open.
-
-          ---
-          _Opened automatically by \`snap-builds.yml\`._
+          Otherwise fix the cause and push; a passing build releases on its own. Close this issue when it's dealt with.
           EOF
           )
 
           gh issue create --repo "$GITHUB_REPOSITORY" \
             --title "${TITLE}: v${VERSION} (revisions ${REVISIONS})" \
             "${labels[@]}" --body "$body"
+          echo "::error::The candidate failed its tests; opened an issue instead of releasing."
+          exit 1

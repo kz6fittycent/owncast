@@ -1,5 +1,9 @@
 name: 🚀 Promote to Stable
 
+# Manual override. snap-builds.yml releases a candidate to stable by itself
+# when its tests pass; when they fail it opens an issue, and this releases
+# that candidate anyway (e.g. a flaky test) from a comment on the issue.
+
 # Fires on any issue comment; the `if:` below narrows it down to a
 # "/promote ..." comment, from someone with write access, on an actual
 # issue (not a PR) - the "Parse revisions" step does the real, exact

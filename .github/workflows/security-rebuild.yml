@@ -10,14 +10,14 @@ name: 🛡️ Security Rebuild
 #   Go a rebuild would use (the go snap's latest/stable)
 #
 # If either finds something, snap-builds.yml rebuilds from main (forced),
-# smoke-tests, uploads to candidate and opens a call-for-testing issue
-# (labels: call-for-testing, security-rebuild) listing what it fixes.
-# Release it with the usual "/promote <revisions> stable done" comment.
+# uploads to candidate and tests it. Passing builds go straight to stable;
+# a failing one opens an issue (labels: candidate-failed, security-rebuild)
+# with the test report and what the rebuild would fix.
 # Vulnerabilities in Owncast's own pinned Go modules are only listed: a
 # rebuild can't fix those.
 #
-# Nothing happens while a security-rebuild issue is still open, so an
-# unreleased rebuild isn't rebuilt again every week. While nothing is on
+# Nothing happens while a security-rebuild issue is still open, so a
+# failing rebuild isn't rebuilt again every week. While nothing is on
 # stable, there is nothing to check: the run says so and ends green.
 #
 # By hand (Run workflow): dry_run only reports; force rebuilds regardless.
@@ -203,7 +203,7 @@ jobs:
     uses: ./.github/workflows/snap-builds.yml
     with:
       force: true
-      title: Security rebuild
+      title: Security rebuild failed
       label: security-rebuild
       notes: |
         This rebuild picks up security fixes for the current stable release.
