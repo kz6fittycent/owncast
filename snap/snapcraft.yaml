@@ -16,7 +16,7 @@ description: |
   Data (database, logs, backups, uploaded files) lives in
   /var/snap/owncast/common.
 
-  Optional settings, applied on the next service restart:
+  Optional settings (setting one restarts the service):
 
     sudo snap set owncast webserver-port=8080
     sudo snap set owncast webserver-ip=0.0.0.0
