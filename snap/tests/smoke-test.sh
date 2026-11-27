@@ -74,8 +74,8 @@ stop_streams() {
 
 wait_online() {  # seconds
   for _ in $(seq "${1:-40}"); do
-    curl -fsS $url/api/status | grep -q '"online":true' \
-      && curl -fsS $url/hls/0/stream.m3u8 2>/dev/null | grep -q '\.ts$' \
+    grep -q '"online":true' <<<"$(curl -fsS $url/api/status)" \
+      && grep -q '\.ts$' <<<"$(curl -fsS $url/hls/0/stream.m3u8 2>/dev/null)" \
       && return 0
     sleep 1
   done
@@ -87,6 +87,10 @@ admin() {  # method path [json]
   curl -fsS -u admin:abc123 -X "$1" -H 'Content-Type: application/json' \
     ${3:+-d "$3"} "$url/api/admin/$2"
 }
+
+# systemd refuses a 6th start within 10 s (StartLimitBurst), so keep
+# restart-causing commands (snap restart/set/unset/connect) ~3 s apart.
+settle() { sleep 3; }
 
 server_name() {
   curl -fsS $url/api/config | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])'
@@ -121,13 +125,13 @@ check() {
 
 t_install() {
   install_target || return 1
-  snap services $name | grep -q ' active' || { snap services $name; return 1; }
+  grep -q ' active' <<<"$(snap services $name)" || { snap services $name; return 1; }
 }
 
 t_gpu_provider() {
   # default-provider pulls in mesa-2404 and auto-connects it; ffmpeg's
   # VA-API/VDPAU libraries come from there.
-  snap connections $name | grep -q 'mesa-2404:gpu-2404' || { snap connections $name; return 1; }
+  grep -q 'mesa-2404:gpu-2404' <<<"$(snap connections $name)" || { snap connections $name; return 1; }
   # Through a pipe: AppArmor won't let the confined ffmpeg write to a file it
   # inherits from outside the snap's allowed paths.
   # shellcheck disable=SC2016  # $SNAP expands inside the snap's shell
@@ -148,7 +152,7 @@ t_web_and_admin() {
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' $url/api/admin/status)"
   [[ "$code" == 401 ]] || { echo "admin API without login: $code (expected 401)"; return 1; }
-  admin GET status | grep -q '"versionNumber"' || { echo "admin login with the default password failed"; return 1; }
+  grep -q '"versionNumber"' <<<"$(admin GET status)" || { echo "admin login with the default password failed"; return 1; }
 }
 
 t_stream() {
@@ -165,7 +169,7 @@ t_wrong_key() {
   local status
   status="$(curl -fsS $url/api/status)"
   stop_streams
-  echo "$status" | grep -q '"online":false' || { echo "a wrong stream key went online: $status"; return 1; }
+  grep -q '"online":false' <<<"$status" || { echo "a wrong stream key went online: $status"; return 1; }
 }
 
 t_data_location() {
@@ -176,6 +180,7 @@ t_data_location() {
 
 t_restart_keeps_config() {
   admin POST config/name '{"value":"Snap restart test"}' >/dev/null || return 1
+  settle
   snap restart $name
   sleep 3
   wait_http $url/api/status || return 1
@@ -183,25 +188,33 @@ t_restart_keeps_config() {
 }
 
 t_snap_set() {
+  settle
   snap set $name webserver-port=8081
   wait_http http://localhost:8081/api/status || return 1
   for bad in webserver-port=99999 webserver-port=abc rtmp-port=0 webserver-ip=not-an-ip; do
     if snap set $name "$bad" 2>/dev/null; then echo "configure hook accepted $bad"; return 1; fi
   done
+  settle
   snap set $name webserver-port=8080
   wait_http $url/api/status || return 1
+  settle
   snap unset $name webserver-port
 }
 
 t_gpu_disconnected() {
   # Without the provider the service must still start and say how to fix it.
+  settle
   snap disconnect $name:gpu-2404
   snap restart $name
   sleep 3
   local rc=0
   wait_http $url/api/status || rc=1
-  snap logs $name -n 30 | grep -q "gpu-2404 interface isn't connected" || { echo "no hint in the log"; rc=1; }
+  local logs
+  logs="$(snap logs $name -n 30)"
+  grep -q "gpu-2404 interface isn't connected" <<<"$logs" || { echo "no hint in the log"; rc=1; }
+  settle
   snap connect $name:gpu-2404 mesa-2404
+  settle
   snap restart $name
   sleep 3
   wait_http $url/api/status || rc=1
